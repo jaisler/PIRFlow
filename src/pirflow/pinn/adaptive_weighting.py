@@ -19,41 +19,6 @@ class GradientAdaptiveWeights:
 
     Uses Wang, Teng and Perdikaris, arXiv:2001.04536v1, Eqs. (40)-(41):
     https://arxiv.org/html/2001.04536v1#S2.SS5
-
-    For each unweighted data loss Li, calculate
-    ``target = max(abs(grad(Lres))) / mean(abs(grad(Li)))``, followed by
-    ``weight = (1 - alpha) * weight + alpha * target``.
-    The supplied residual loss includes the PDE coefficients. All
-    supplied trainable network parameters enter the statistics; unused
-    parameters count as zeros in the mean. This is max/mean balancing,
-    not equalization of L2 gradient norms across all loss terms.
-
-    With ``balance_residuals=True``, first balance the four unweighted PDE
-    losses using their mean absolute parameter gradients G_j. Targets are
-    proportional to 1/G_j, normalized to the sum of the configured weights
-    of the usable equations, then smoothed and bounded. The resulting PDE
-    loss becomes the reference for data adaptation. This optional extension
-    is separate from the cited max/mean data-weighting rule.
-
-    Call ``update`` on Adam iterations selected by ``PhysicsInformedNN.fit``,
-    before assembling the weighted total and before backward. ``fit`` owns
-    the update schedule and increments ``adam_steps`` after each Adam step,
-    including the initial fixed-weight ``warmup_iterations``. Updates begin
-    on the first step after warm-up, then repeat at ``update_frequency``.
-    This class stores the counter for checkpointing but never advances it.
-    Other phases never change the weights.
-
-    Configured coefficients initialize adaptation. Zero or omitted data
-    coefficients stay disabled. PDE coefficients stay fixed unless residual
-    balancing is enabled. Missing, detached, nonfinite or tiny-gradient
-    losses are skipped. ``epsilon`` is a skip threshold, not an additive
-    denominator term. Optional positive bounds apply to successful updates.
-    Candidates exceeding the loss tensor's dtype range are skipped.
-
-    ``weights_for('validation')`` and ``weights_for('test')`` return the
-    original configured weights. ``weights_for('lbfgs')`` returns the final
-    adapted weights, which remain frozen as long as the phase is lbfgs.
-    Supervised models and disabled configurations always use fixed weights.
     """
 
     _PHASES = ("adam", "lbfgs", "validation", "test")
