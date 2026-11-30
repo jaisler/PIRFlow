@@ -25,6 +25,7 @@ All notable changes to this project will be documented in this file.
 - Added GitHub Actions CI for automated tests (#51)
 - Added initial documentation (#49)
 - Added prescribed boundary conditions to the plots (#54)
+- Added GradientAdaptiveWeights constructor and configuration (#56)
 
 ### Changed
 - Created a dedicated configuration directory (#19)
