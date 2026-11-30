@@ -13,7 +13,8 @@ from .adaptive_weighting import (
     RESIDUAL_LOSS_WEIGHT_NAMES, 
     GradientAdaptiveWeights,
 )
-from .losses import loss_fn, evaluation_loss_terms
+from .losses import loss_fn, validation_loss_fn
+#from .losses import loss_fn, evaluation_loss_terms
 from pirflow.utils import print_loss, compute_metrics, select_device
 
 class PhysicsInformedNN(nn.Module):
