@@ -8,7 +8,13 @@ import torch.nn.functional as F
 import os
 
 from .residuals import grad
+from .adaptive_weighting import (
+    DATA_LOSS_WEIGHT_NAMES, 
+    RESIDUAL_LOSS_WEIGHT_NAMES, 
+    GradientAdaptiveWeights,
+)
 from .losses import loss_fn, validation_loss_fn
+#from .losses import loss_fn, evaluation_loss_terms
 from pirflow.utils import print_loss, compute_metrics, select_device
 
 class PhysicsInformedNN(nn.Module):
@@ -128,6 +134,15 @@ class PhysicsInformedNN(nn.Module):
         self.w_f2  = float(residual_weights.get("f2", 1.0))
         self.w_f3  = float(residual_weights.get("f3", 1.0))
         self.w_f4  = float(residual_weights.get("f4", 1.0))
+
+        adaptive_config = params["loss"].get("adaptive_weighting", {})
+        initial_weights = {}
+        for name in DATA_LOSS_WEIGHT_NAMES + RESIDUAL_LOSS_WEIGHT_NAMES:
+            initial_weights[name] = getattr(self, name)
+
+        self.adaptive_weighting = GradientAdaptiveWeights(
+            config=adaptive_config, weights=initial_weights, model=self.model,
+        )
 
         # Initialisation: 
         # Collocation points

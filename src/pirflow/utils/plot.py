@@ -182,7 +182,11 @@ def plot_observation_data(
     plt.close(fig)
 
 
-def plot_prepared_observation_datasets(observation_datasets, params, boundary_datasets=None):
+def plot_prepared_observation_datasets(
+    observation_datasets, 
+    params, 
+    boundary_datasets=None,
+):
     """Plot training, validation, and test observation and boundary locations.
 
     Parameters
