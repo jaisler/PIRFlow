@@ -105,3 +105,32 @@ def print_loss(pinn, it, loss_val, terms):
          )
 
     print("")
+
+
+def print_adaptive_weights(adaptive):
+    """Print the loss weights used for the most recent Adam step.
+
+    Parameters
+    ----------
+    adaptive : GradientAdaptiveWeights
+        Holds the current weights for the data, observation, and PDE 
+        losses. The completed step count determines whether the 
+        output is labeled as configured weights during warm-up or 
+        adaptive weights afterward.
+
+    Returns
+    -------
+    None
+        Writes the label and weights to standard output.
+    """
+    
+    if adaptive.adam_steps <= adaptive.warmup_iterations:
+        label = "Configured loss weights (warm-up)"
+    else:
+        label = "Adaptive loss weights"
+
+    entries = []
+    for name, weight in adaptive.weights.items():
+        entries.append(f"{name[2:]}={weight:.3e}")
+    
+    print(f"{label}: {', '.join(entries)}")
