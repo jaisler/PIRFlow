@@ -47,7 +47,9 @@ class PhysicsInformedNN(nn.Module):
         observation_datasets : dict or None, optional
             Prepared ``"schlieren"``, ``"velocity_profiles"``, and
             ``"pressure_taps"`` datasets. Missing modalities are allowed.
-            These datasets are read but are not yet used for training.
+            For an inverse GNN, ``train_node_indices`` maps each training
+            modality, prescribed boundaries, and collocation points to rows
+            of ``X_graph_train`` in the corresponding dataset's row order.
         collocation_dataset : dict or None, optional
             Mapping containing physical collocation coordinates under
             ``"xf"`` and ``"yf"``. The mapping is currently required even
@@ -212,13 +214,14 @@ class PhysicsInformedNN(nn.Module):
         self.observed_val = self._prepare_cfd_observed(cfd_validation)
 
         # CFD training data
+        self.X_cfd = None
         if (
             (self.problem == "forward" or self.use_inv_boundaries)
             and cfd_training is not None
             and cfd_training["xtrain"] is not None
         ):
             (
-                _,
+                self.X_cfd,
                 self.xtrain,
                 self.ytrain,
                 self.rhotrain,
@@ -276,13 +279,6 @@ class PhysicsInformedNN(nn.Module):
         self.obs_train = {}
         self.obs_val = {}
         if self.problem == "inverse":
-
-            if self.net_arch != "mlp":
-                raise NotImplementedError(
-                    "Observation prediction currently supports only the "
-                    "MLP architecture."
-                )
-
             # Observation training data
             self.obs_train = self._prepare_observation_split(
                 observation_datasets,
@@ -329,75 +325,90 @@ class PhysicsInformedNN(nn.Module):
 
         # Collocation dataset
         (
-            _, 
+            self.X_res,
             self.xf, 
             self.yf 
         ) = self._prepare_torch_collocation_data(collocation_dataset) 
 
-        # CFD or prescribed boundary coordinates
-        self.X_cfd = None
-        self.n_cfd = 0
-        if self.problem == "forward" or self.use_inv_boundaries:
-            # Data coordinates
-            self.X_cfd = torch.cat([self.xtrain, self.ytrain], dim=1)
-            self.n_cfd = self.X_cfd.shape[0]
+        # Keep each coordinate block in target row order before assigning graph nodes.
+        # Data coordinates
+        training_coordinates = {}
+        if self.X_cfd is not None: 
+            self.n_cfd = len(self.X_cfd) 
+        else: 
+            self.n_cfd = 0
+        
+        if self.n_cfd:
+            if self.use_inv_boundaries:
+                group = "boundaries" # inverse 
+            else:
+                group = "cfd" # forward
+            # training groups are used to assign graph nodes for inverse GNNs, 
+            # and to compute the number of training data points for forward problems.
+            training_coordinates[group] = self.X_cfd
+        
+        for modality, observations in self.obs_train.items():
+            # X contains the training coordinates for each observation modality, 
+            # in the order they were provided.
+            training_coordinates[modality] = observations["X"]
 
-        # Observation coordinates
-        self.X_obs = None
-        self.n_obs = 0
-        if self.problem == "inverse":
-            observation_coordinates = [
-                modality["X"] for modality in self.obs_train.values()
-            ]
-
-            if observation_coordinates:
-                self.X_obs = torch.cat(observation_coordinates, dim=0)
-                self.n_obs = self.X_obs.shape[0]
-
-        coordinate_sets = [
-            X for X in (self.X_cfd, self.X_obs)
-            if X is not None
-        ]
-
-        if not coordinate_sets:
+        if not training_coordinates:
             raise ValueError(
                 "No CFD, boundary, or observation training coordinates are available."
             )
-                
-        self.X_data = torch.cat(coordinate_sets, dim=0)
-        self.n_data = self.X_data.shape[0]
 
-        # Collocation coordinates
-        if (self.model == "pinn" 
-            and self.xf is not None 
-            and self.yf is not None
-        ):
-            self.X_res = torch.cat([self.xf, self.yf], dim=1)
-            self.n_res = self.X_res.shape[0]
+        # Residual coordinates
+        if self.X_res is not None:
+            self.n_res = len(self.X_res) 
         else:
-            self.X_res = None
             self.n_res = 0
 
-        # All training coordinates: data (cfd + observation) + collocation
         if self.X_res is not None:
-            self.X_all = torch.cat([self.X_data, self.X_res], dim=0)
+            training_coordinates["collocation"] = self.X_res
+
+        # Concatenate all training coordinates into a single tensor for normalization
+        self.X_all = torch.cat(tuple(training_coordinates.values()), dim=0)
+
+        self.n_data = len(self.X_all) - self.n_res
+        self.X_data = self.X_all[:self.n_data]
+        self.n_obs = self.n_data - self.n_cfd
+
+        # For inverse problems, self.X_obs contains the training coordinates 
+        # for all observation modalities.
+        if self.n_obs:
+            self.X_obs = self.X_data[self.n_cfd:] 
         else:
-            self.X_all = self.X_data
+            self.X_obs = None
 
         # Input bounds for normalization
         self.lb = self.X_all.detach().min(dim=0).values
         self.ub = self.X_all.detach().max(dim=0).values
 
         # GNN graph construction
+        self.train_node_indices = {}
+        self.data_slice = None
+        self.res_slice = None
+        
         if self.net_arch == "gnn":
-            # Graph data
-            # supervised data nodes followed by collocation points
-            self.X_graph_train = self.X_all
-            self.n_data_graph = self.n_data
-            
-            # Bounds
-            self.data_slice = slice(0, self.n_data)
-            self.res_slice = slice(self.n_data, self.n_data + self.n_res)
+            if self.problem == "inverse":
+                # Coincident measurements and collocation points share a graph node.
+                # Rows with identical coordinates receive the same index (row_to_node).
+                self.X_graph_train, row_to_node = torch.unique(
+                    self.X_all, dim=0, return_inverse=True
+                )
+                # Collocation, boundary, and observation coordinates
+                group_sizes = [len(coords) for coords in training_coordinates.values()]
+                # Create a mapping from each training coordinate to its corresponding 
+                # graph node index.
+                self.train_node_indices = dict(
+                    zip(training_coordinates.keys(), row_to_node.split(group_sizes), strict=True)
+                )            
+            else:
+                # For forward problems, the training graph contains all CFD and collocation points.
+                self.X_graph_train = self.X_all
+                self.n_data_graph = self.n_data
+                self.data_slice = slice(0, self.n_data)
+                self.res_slice = slice(self.n_data, self.n_data + self.n_res)
 
             # Important: build graph using the same coordinates seen by the GNN.
             # Since self.forward() normalizes before calling self.network,
@@ -407,8 +418,8 @@ class PhysicsInformedNN(nn.Module):
             self.edge_index_train, self.edge_attr_train = \
                 self.network.build_graph(X_graph_train_norm)
 
-            # Validatin graph
-            if self.has_cfd_validation:
+            # Forward CFD validation graph
+            if self.problem == "forward" and self.has_cfd_validation:
 
                 # X_graph_data_val
                 self.X_graph_val = torch.cat([self.xval, self.yval], dim=1)
@@ -427,8 +438,6 @@ class PhysicsInformedNN(nn.Module):
         else:
             # Training graph
             self.X_graph_train = None
-            self.data_slice = None
-            self.res_slice = None
             self.edge_index_train = None
             self.edge_attr_train = None
             # Validation graph
@@ -671,6 +680,10 @@ class PhysicsInformedNN(nn.Module):
 
         # GNN
         elif self.net_arch == "gnn":
+            if self.problem == "inverse":
+                raise NotImplementedError(
+                    "Inverse GNN field evaluation and losses are not implemented."
+                )
 
             # GNN supervised training-data evaluation
             if role == "data":
