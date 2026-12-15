@@ -27,7 +27,7 @@ def _zero_loss(pinn):
 
 def _cfd_loss_terms(pinn, x, y, rho_true, u_true, v_true, p_true,
                    mut_true=None, use_dropout=False, role="data",
-                   observed=None):
+                   observed=None, train_graph_fields=None):
     """Compute mean-squared errors for CFD flow fields.
 
     Parameters
@@ -46,6 +46,8 @@ def _cfd_loss_terms(pinn, x, y, rho_true, u_true, v_true, p_true,
         GNN graph role; ignored by the MLP.
     observed : dict or None, optional
         Field masks selecting known targets, or None to use all targets.
+    train_graph_fields : tuple of torch.Tensor or None, optional
+        Full inverse GNN training predictions, shared with the sensor losses.
 
     Returns
     -------
@@ -53,18 +55,23 @@ def _cfd_loss_terms(pinn, x, y, rho_true, u_true, v_true, p_true,
         Losses ``(l_rho, l_u, l_v, l_p, l_mut)``; viscosity is zero for Euler.
     """
 
-    if pinn.eq == 'euler': 
-        rho_pred, u_pred, v_pred, p_pred = \
-            pinn.net_fields(x, y, use_dropout, role=role)        
-        # is not rans
+    if train_graph_fields is None:
+        # Compute field predictions using the configured architecture and role.
+        # Note that, if train_graph_fields is None, MLP is used for the inverse problem.
+        fields = pinn.net_fields(x, y, use_dropout, role=role)
+    else:
+        boundary_nodes = pinn.train_node_indices["boundaries"]
+        # Get the predicted fields at the boundary nodes of the training graph.
+        # For the inverse problem, cfd data deals with the boundary nodes of 
+        # the training graph.
+        fields = tuple(field[boundary_nodes] for field in train_graph_fields)
+
+    rho_pred, u_pred, v_pred, p_pred = fields[:4]
+    if pinn.eq == 'euler':
         l_mut = _zero_loss(pinn)
-
     elif pinn.eq == 'rans':
-        rho_pred, u_pred, v_pred, p_pred, mut_pred \
-            = pinn.net_fields(x, y, use_dropout, role=role)
-
         l_mut = _cfd_field_loss(
-            pinn, mut_pred, mut_true, "mut", observed
+            pinn, fields[4], mut_true, "mut", observed
         )
         
     else:
@@ -111,8 +118,8 @@ def _cfd_field_loss(pinn, prediction, target, field, observed):
 
     return torch.mean((prediction - target) ** 2)
 
-def _observations_loss_terms(pinn, observations, use_dropout=False, 
-                            role="data"):
+def _observations_loss_terms(pinn, observations, use_dropout=False,
+                            role="data", train_graph_fields=None):
     """Compute mean-squared errors for observed flow quantities.
 
     Parameters
@@ -126,6 +133,8 @@ def _observations_loss_terms(pinn, observations, use_dropout=False,
         Whether to enable data dropout.
     role : str or None, optional
         GNN graph role; ignored by the MLP.
+    train_graph_fields : tuple of torch.Tensor or None, optional
+        Full inverse GNN training predictions in graph node order.
 
     Returns
     -------
@@ -134,7 +143,7 @@ def _observations_loss_terms(pinn, observations, use_dropout=False,
         Missing observations contribute zero.
     """
 
-    if "schlieren" in observations:
+    if "schlieren" in observations and train_graph_fields is None:
         schlieren = observations["schlieren"]
 
         # Coordiantes
@@ -172,63 +181,58 @@ def _observations_loss_terms(pinn, observations, use_dropout=False,
         # schlieren loss
         l_obs_sch = torch.mean((sch_obs_true - sch_obs_pred) ** 2)
 
+    elif "schlieren" in observations and pinn.w_obs_sch:
+        raise NotImplementedError(
+            "The inverse GNN Schlieren loss requires a node-local density gradient."
+        )
     else:
-         l_obs_sch = _zero_loss(pinn)
+        l_obs_sch = _zero_loss(pinn)
 
     if "pressure_taps" in observations:
         pressure_taps = observations["pressure_taps"]
-
-        # Coordiantes
-        x_obs_p = pressure_taps["X"][:,0:1]
-        y_obs_p = pressure_taps["X"][:,1:2]
-
-        # Value
-        p_obs_true = pressure_taps["value"].reshape(-1,1)
-        p_obs_pred = pinn.net_fields(
-            x_obs_p, y_obs_p, use_dropout, role=role
-        )[3]        
-
-        # pressure taps loss
+        p_obs_true = pressure_taps["value"].reshape(-1, 1)
+        if train_graph_fields is None:
+            x_obs_p = pressure_taps["X"][:, 0:1]
+            y_obs_p = pressure_taps["X"][:, 1:2]
+            p_obs_pred = pinn.net_fields(
+                x_obs_p, y_obs_p, use_dropout, role=role
+            )[3]
+        else:
+            nodes = pinn.train_node_indices["pressure_taps"]
+            p_obs_pred = train_graph_fields[3][nodes]
         l_obs_p = torch.mean((p_obs_true - p_obs_pred) ** 2)
-
     else:
         l_obs_p = _zero_loss(pinn)
 
     if "velocity_u" in observations:
         velocity_u = observations["velocity_u"]
-
-        # Coordiantes
-        x_obs_u = velocity_u["X"][:,0:1]
-        y_obs_u = velocity_u["X"][:,1:2]
-
-        # Value
-        u_obs_true = velocity_u["value"].reshape(-1,1)
-        u_obs_pred = pinn.net_fields(
-            x_obs_u, y_obs_u, use_dropout, role=role
-        )[1]        
-
-        # u-velocity loss
+        u_obs_true = velocity_u["value"].reshape(-1, 1)
+        if train_graph_fields is None:
+            x_obs_u = velocity_u["X"][:, 0:1]
+            y_obs_u = velocity_u["X"][:, 1:2]
+            u_obs_pred = pinn.net_fields(
+                x_obs_u, y_obs_u, use_dropout, role=role
+            )[1]
+        else:
+            nodes = pinn.train_node_indices["velocity_u"]
+            u_obs_pred = train_graph_fields[1][nodes]
         l_obs_u = torch.mean((u_obs_true - u_obs_pred) ** 2)
-
     else:
         l_obs_u = _zero_loss(pinn)
 
     if "velocity_v" in observations:
         velocity_v = observations["velocity_v"]
-
-        # Coordiantes
-        x_obs_v = velocity_v["X"][:,0:1]
-        y_obs_v = velocity_v["X"][:,1:2]
-
-        # Value
-        v_obs_true = velocity_v["value"].reshape(-1,1)
-        v_obs_pred = pinn.net_fields(
-             x_obs_v, y_obs_v, use_dropout, role=role
-        )[2]        
-
-        # v-velocity loss
+        v_obs_true = velocity_v["value"].reshape(-1, 1)
+        if train_graph_fields is None:
+            x_obs_v = velocity_v["X"][:, 0:1]
+            y_obs_v = velocity_v["X"][:, 1:2]
+            v_obs_pred = pinn.net_fields(
+                x_obs_v, y_obs_v, use_dropout, role=role
+            )[2]
+        else:
+            nodes = pinn.train_node_indices["velocity_v"]
+            v_obs_pred = train_graph_fields[2][nodes]
         l_obs_v = torch.mean((v_obs_true - v_obs_pred) ** 2)
-
     else:
         l_obs_v = _zero_loss(pinn)
 
@@ -255,6 +259,13 @@ def _residual_loss_terms(pinn):
     
     if pinn.model != 'pinn':
         raise ValueError(f"Unknown model type: {pinn.model}")
+
+    if pinn.problem == "inverse" and pinn.net_arch == "gnn":
+        if any((pinn.w_f1, pinn.w_f2, pinn.w_f3, pinn.w_f4)):
+            raise NotImplementedError(
+                "Inverse GNN PDE residuals require node-local spatial derivatives."
+            )
+        return (_zero_loss(pinn),) * 4
 
     if pinn.xf is None or pinn.yf is None:
         raise ValueError("PINN mode requires collocation points xf and yf.")
@@ -331,23 +342,29 @@ def loss_fn(pinn, return_terms=False):
     # Define dropout
     use_data_dropout = pinn.enable_data_dropout
 
+    # Share one graph prediction across the boundary and observation losses.
+    train_graph_fields = None
+    if pinn.problem == "inverse" and pinn.net_arch == "gnn":
+        train_graph_fields = pinn.net_fields(role="all_training_nodes")
+
     # CFD loss terms
-    if pinn.problem == "forward" or pinn.use_inv_boundaries:
+    if pinn.n_cfd:
         l_rho, l_u, l_v, l_p, l_mut = \
             _cfd_loss_terms(pinn, pinn.xtrain, pinn.ytrain, pinn.rhotrain, 
                             pinn.utrain, pinn.vtrain, pinn.ptrain, 
                             pinn.muttrain, use_data_dropout, role="data",
-                            observed=pinn.observed_train)
+                            observed=pinn.observed_train, 
+                            train_graph_fields=train_graph_fields) # fields: rho, u, v, p, mut
     else:
         # if not forward or not bc from inverse
         l_rho, l_u, l_v, l_p, l_mut = (
             _zero_loss(pinn) for _ in range(5)
         )
 
-    # Obeservation loss terms
+    # Observation loss terms
     l_obs_sch, l_obs_u, l_obs_v, l_obs_p = \
         _observations_loss_terms(pinn, pinn.obs_train, use_data_dropout, 
-                                 role="data")
+                                 role="data", train_graph_fields=train_graph_fields)
 
     # Residuals loss terms
     l_f1, l_f2, l_f3, l_f4 = _residual_loss_terms(pinn)

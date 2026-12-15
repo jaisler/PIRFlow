@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - Added GradientAdaptiveWeights constructor and configuration (#56)
 - Added training inverse graph (#57)
 - Added pressure, velocity and boundary losses to graph prediction (#58)
+- Added connection for pressure, velocity and boundary losses to inv GNN node prediction (#59)
 
 ### Changed
 - Created a dedicated configuration directory (#19)
