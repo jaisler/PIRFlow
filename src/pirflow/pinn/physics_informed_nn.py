@@ -653,17 +653,20 @@ class PhysicsInformedNN(nn.Module):
             return rho, u, v, p, muthat
 
 
-    def net_fields(self, x, y, use_dropout=False, role=None):
+    def net_fields(self, x=None, y=None, use_dropout=False, role=None):
         """Predict nondimensional flow fields for the requested graph role.
 
         Parameters
         ----------
-        x, y : torch.Tensor
-            Coordinates.
+        x, y : torch.Tensor or None, optional
+            Coordinates for the MLP and the GNN residual and query roles.
+            The other GNN roles use stored coordinates.
         use_dropout : bool, optional
             Whether dropout is enabled.
-        role : {"data", "residual", "validation", "query"} or None
-            GNN evaluation graph; ignored by the MLP.
+        role : {"all_training_nodes", "data", "residual", "validation", "query"} or None
+            GNN evaluation role. ``all_training_nodes`` returns fields in
+            ``X_graph_train`` row order for both forward and inverse problems.
+            The MLP ignores the role.
 
         Returns
         -------
@@ -671,7 +674,10 @@ class PhysicsInformedNN(nn.Module):
             Predicted fields for the configured equation.
         """
         
-        X = torch.cat([x, y], dim=1)
+        if self.net_arch == "mlp" or role in ("residual", "query"):
+            if x is None or y is None:
+                raise ValueError("Coordinate-based field evaluation requires both x and y.")
+            X = torch.cat([x, y], dim=1)
 
         # MLP
         if self.net_arch == "mlp":
@@ -680,18 +686,21 @@ class PhysicsInformedNN(nn.Module):
 
         # GNN
         elif self.net_arch == "gnn":
-            if self.problem == "inverse":
+            if self.problem == "inverse" and role != "all_training_nodes":
                 raise NotImplementedError(
-                    "Inverse GNN field evaluation and losses are not implemented."
+                    f"Inverse GNN field evaluation for role={role!r} is not implemented. "
+                    "Direct training measurements use role='all_training_nodes'."
                 )
 
-            # GNN supervised training-data evaluation
-            if role == "data":
-                out_graph = self.forward(self.X_graph_train, use_dropout=False,
-                                         edge_index=self.edge_index_train,
-                                         edge_attr=self.edge_attr_train)
-                out = out_graph[self.data_slice]
-                return self.output_to_fields(out)
+            if role in ("all_training_nodes", "data"):
+                out_graph = self.forward(
+                    self.X_graph_train,
+                    edge_index=self.edge_index_train,
+                    edge_attr=self.edge_attr_train,
+                )
+                if role == "data":
+                    out_graph = out_graph[self.data_slice]
+                return self.output_to_fields(out_graph)
 
             # GNN PDE residual evaluation
             if role == "residual":
@@ -761,8 +770,10 @@ class PhysicsInformedNN(nn.Module):
 
                 return self.output_to_fields(out_graph)
      
-            raise ValueError("GNN net_fields requires role='data', 'residual', " \
-                             "'validation', or 'query'.")
+            raise ValueError(
+                "GNN net_fields requires role='all_training_nodes', 'data', "
+                "'residual', 'validation', or 'query'."
+            )
 
         else:  
             raise ValueError(f"Unknown network architecture: {self.net_arch}")
